@@ -137,6 +137,6 @@ class SimulationScene: SKScene, SKPhysicsContactDelegate {
 
 extension UIBezierPath {
     static func circlePath(radius: CGFloat, at center: CGPoint) -> CGPath {
-        return UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: true).cgPath
+        return UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: false).cgPath
     }
 }

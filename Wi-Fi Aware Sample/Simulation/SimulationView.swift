@@ -13,61 +13,108 @@ struct SimulationView: View {
     private let mode: SimulationEngine.Mode
 
     var scene = SimulationScene()
-    @State private var engine: SimulationEngine?
+    @State private var engine: SimulationEngine
     @State private var networkTask: Task<Void, Error>?
+    @State private var showAlert = false
 
-    init(mode: SimulationEngine.Mode) {
+    init(_ mode: SimulationEngine.Mode) {
         self.mode = mode
+        self.engine = .init(mode)
     }
 
     var body: some View {
         GeometryReader { geoReader in
             VStack {
-                if let engine {
-                    HStack {
-                        DeviceDiscoveryPairingView(mode: mode)
+                ZStack(alignment: .top) {
+                    SpriteView(scene: scene, debugOptions: [.showsFPS])
 
-                        Spacer()
-
-                        Button {
-                            if engine.networkState == .running {
-                                logger.info("Cancel Network Task")
-                                networkTask?.cancel()
-                                networkTask = nil
-                            } else {
-                                logger.info("Start Network Task")
-                                networkTask = engine.run()
-                            }
-                        } label: {
+                    let state = engine.networkState
+                    Button {
+                        if state == .host(.publishing) || state == .viewer(.browsing) {
+                            logger.info("Cancel Network Task")
+                            networkTask?.cancel()
+                            networkTask = nil
+                        } else {
+                            guard state != .viewer(.connecting) else { return }
+                            logger.info("Start Network Task")
+                            networkTask = engine.run()
+                        }
+                    } label: {
+                        HStack {
                             let buttonImage = Image(systemName: "dot.radiowaves.left.and.right")
-                            if engine.networkState == .running {
+                            if state == .host(.publishing) || state == .viewer(.browsing) || state == .viewer(.connecting) {
                                 buttonImage.symbolEffect(.variableColor.cumulative.dimInactiveLayers.reversing, options: .repeat(.continuous))
                             } else {
                                 buttonImage.symbolEffectsRemoved()
                             }
 
-                            Text(engine.networkState.description(for: mode, isConnected: !engine.deviceConnections.isEmpty))
+                            Text(state.description)
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.extraLarge)
-                        .tint(engine.networkState == .running ? .green : .blue)
-                        .padding()
-                        .disabled(mode == .viewer && !engine.deviceConnections.isEmpty)
+                        .glassEffectButton()
                     }
-
-                    SpriteView(scene: scene, debugOptions: [.showsFPS])
-
-                    PairedDevicesView(engine: engine)
-                        .frame(height: 0.1 * geoReader.size.height)
+                    .tint(state.color)
+                    .disabled(state == .viewer(.connected))
+                    .overlayButton()
+                    .padding(.bottom)
                 }
+                .onChange(of: engine.showError) { _, newValue in
+                    showAlert = newValue
+                }
+                .alert(isPresented: $showAlert, error: engine.wifiAwareError) { _ in
+                    Button("OK") {
+                        engine.showError = false
+                    }
+                } message: { error in
+                    Text(error.recoverySuggestion ?? "Try again later.")
+                }
+
+                ZStack {
+                    PairedDevicesView(engine: engine)
+
+                    DeviceDiscoveryPairingView(mode: mode)
+                        .overlayButton()
+                }
+                .frame(height: 0.15 * geoReader.size.height)
             }
             .task {
                 let minDimension = min(geoReader.size.width, geoReader.size.height)
                 scene.size = .init(width: minDimension, height: minDimension)
                 scene.scaleMode = .aspectFill
 
-                engine = await .init(mode: mode)
-                engine?.setup(with: scene)
+                engine.setup(with: scene)
             }
         }
+    }
+}
+
+struct OverlayButtonViewModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                content
+                Spacer()
+            }
+            .padding(.leading)
+        }
+    }
+}
+
+struct GlaffEffectViewModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding()
+            .fontWeight(.bold)
+            .glassEffect(.regular.interactive())
+    }
+}
+
+extension View {
+    func overlayButton() -> some View {
+        modifier(OverlayButtonViewModifier())
+    }
+
+    func glassEffectButton() -> some View {
+        modifier(GlaffEffectViewModifier())
     }
 }

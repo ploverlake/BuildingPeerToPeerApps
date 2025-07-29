@@ -25,7 +25,7 @@ actor NetworkManager {
         self.connectionManager = connectionManager
     }
 
-// MARK: - NetworkListener (Publisher)
+    // MARK: - NetworkListener (Publisher)
 
     func listen() async throws {
         logger.info("Start NetworkListener")
@@ -45,7 +45,8 @@ actor NetworkManager {
             switch state {
             case .setup, .waiting: break
             case .ready: self.localEventsContinuation.yield(.listenerRunning)
-            case .failed, .cancelled: self.localEventsContinuation.yield(.listenerStopped)
+            case .failed(let error): self.localEventsContinuation.yield(.listenerStopped(error.wifiAware))
+            case .cancelled: self.localEventsContinuation.yield(.listenerStopped(nil))
             default: break
             }
         }
@@ -55,14 +56,12 @@ actor NetworkManager {
         }
     }
 
-// MARK: - NetworkBrowser (Subscriber)
+    // MARK: - NetworkBrowser (Subscriber)
 
     func browse() async throws {
         logger.info("Start NetworkBrowser")
 
-        var attemptingConnection = false
-
-        try await NetworkBrowser(for:
+        let browser = NetworkBrowser(for:
             .wifiAware(.connecting(to: .allPairedDevices, from: .simulationService))
         )
         .onStateUpdate { browser, state in
@@ -71,20 +70,28 @@ actor NetworkManager {
             switch state {
             case .setup, .waiting: break
             case .ready: self.localEventsContinuation.yield(.browserRunning)
-            case .failed, .cancelled: self.localEventsContinuation.yield(.browserStopped)
+            case .failed(let error): self.localEventsContinuation.yield(.browserStopped(error.wifiAware))
+            case .cancelled: self.localEventsContinuation.yield(.browserStopped(nil))
             default: break
             }
         }
-        .run { waEndpoints in
+
+        // Connect to the first discovered endpoint.
+        let endpoint = try await browser.run { waEndpoints in
             logger.info("Discovered: \(waEndpoints)")
-            if let endpoint = waEndpoints.first, !attemptingConnection {
-                attemptingConnection = true
-                await self.connectionManager.setupConnection(to: endpoint)
+            if let firstEndpoint = waEndpoints.first {
+                return .finish(firstEndpoint)
+            } else {
+                return .continue
             }
         }
+
+        logger.info("Attempting connection to: \(endpoint)")
+        localEventsContinuation.yield(.connecting)
+        await connectionManager.setupConnection(to: endpoint)
     }
 
-// MARK: - Send
+    // MARK: - Send
 
     func send(_ event: NetworkEvent, to connection: WiFiAwareConnection) async {
         await connectionManager.send(event, to: connection)
@@ -94,7 +101,7 @@ actor NetworkManager {
         await connectionManager.sendToAll(event)
     }
 
-// MARK: - Deinit
+    // MARK: - Deinit
 
     deinit {
         localEventsContinuation.finish()

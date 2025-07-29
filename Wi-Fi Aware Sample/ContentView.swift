@@ -15,7 +15,7 @@ struct ContentView: View {
     var body: some View {
         VStack {
             if showSimulationScene, let selectedMode {
-                SimulationView(mode: selectedMode)
+                SimulationView(selectedMode)
             } else {
                 Spacer()
 
@@ -44,9 +44,9 @@ struct MenuButton: View {
                 .foregroundStyle(.white)
                 .font(.largeTitle)
         }
-        .tint(.blue)
         .buttonStyle(.borderedProminent)
         .controlSize(.extraLarge)
+        .glassEffect(.regular.tint(.blue).interactive())
         .padding([.bottom], 15.0)
     }
 
@@ -63,8 +63,4 @@ struct MenuButton: View {
             case .viewer: return "eye"
         }
     }
-}
-
-#Preview {
-    ContentView()
 }

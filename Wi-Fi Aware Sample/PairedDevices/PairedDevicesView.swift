@@ -54,6 +54,7 @@ struct PairedDevicesView: View {
                 .disabled(!isConnected)
             }
         }
+        .buttonStyle(.plain)
         .listStyle(.inset)
         .task {
             do {
@@ -65,7 +66,7 @@ struct PairedDevicesView: View {
             }
         }
         .onChange(of: engine.deviceConnections) { _, deviceConnections in
-            var perfLog = "Connection performance updates\n"
+            var perfLog = "Connection performance update\n"
             for (pairedDevice, connectionDetail) in deviceConnections {
                 perfLog += "\(pairedDevice.displayName): \(connectionDetail.performanceReport.display)\n"
             }

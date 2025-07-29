@@ -7,6 +7,7 @@ Extensions to the simulation engine.
 
 import WiFiAware
 import Network
+import SwiftUI
 
 extension SimulationEngine {
     enum Mode: String, CustomStringConvertible {
@@ -18,17 +19,55 @@ extension SimulationEngine {
         }
     }
 
-    enum NetworkState {
-        case notStarted
-        case running
+    enum HostState {
         case stopped
+        case publishing
+    }
 
-        func description(for mode: Mode, isConnected: Bool) -> String {
-            if mode == .viewer && isConnected { return "Connected" }
+    enum ViewerState {
+        case stopped
+        case browsing
+        case connecting
+        case connected
+    }
 
+    enum NetworkState: Equatable {
+        case host(HostState)
+        case viewer(ViewerState)
+
+        var description: String {
             switch self {
-            case .notStarted, .stopped: return mode == .host ? "Advertise" : "Find & Connect"
-            case .running: return mode == .host ? "Stop Advertising" : "Stop Finding"
+            case .host(let hostState):
+                switch hostState {
+                case .stopped: return "Advertise"
+                case .publishing: return "Stop Advertising"
+                }
+
+            case .viewer(let viewerState):
+                switch viewerState {
+                case .stopped: return "Discover & Connect"
+                case .browsing: return "Discovering"
+                case .connecting: return "Connecting"
+                case .connected: return "Connected"
+                }
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .host(let hostState):
+                switch hostState {
+                case .stopped: return .white
+                case .publishing: return .blue
+                }
+
+            case .viewer(let viewerState):
+                switch viewerState {
+                case .stopped: return .white
+                case .browsing: return .blue
+                case .connecting: return .green
+                case .connected: return .clear
+                }
             }
         }
     }

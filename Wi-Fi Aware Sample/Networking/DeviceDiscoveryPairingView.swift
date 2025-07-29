@@ -16,27 +16,39 @@ struct DeviceDiscoveryPairingView: View {
 
     var body: some View {
         if mode == .viewer {
-            DevicePicker(.wifiAware(.connecting(to: .selected([]), from: .simulationService))) { endpoint in
+            DevicePicker(.wifiAware(.connecting(to: .userSpecifiedDevices, from: .simulationService))) { endpoint in
                 logger.info("Paired Endpoint: \(endpoint)")
             } label: {
-                Image(systemName: "plus")
-                Text("Add Device")
+                AddDeviceButton()
             } fallback: {
-                Image(systemName: "xmark.circle")
-                Text("Unavailable")
+                AddDeviceButton(fallback: true)
             }
-            .buttonStyle(.borderedProminent).controlSize(.extraLarge)
-            .padding()
         } else {
-            DevicePairingView(.wifiAware(.connecting(to: .simulationService, from: .selected([])))) {
-                Image(systemName: "plus")
-                Text("Add Device")
+            DevicePairingView(.wifiAware(.connecting(to: .simulationService, from: .userSpecifiedDevices))) {
+                AddDeviceButton()
             } fallback: {
+                AddDeviceButton(fallback: true)
+            }
+        }
+    }
+}
+
+struct AddDeviceButton: View {
+    let fallback: Bool
+
+    init(fallback: Bool = false) {
+        self.fallback = fallback
+    }
+
+    var body: some View {
+        HStack {
+            if fallback {
                 Image(systemName: "xmark.circle")
                 Text("Unavailable")
+            } else {
+                Image(systemName: "plus")
             }
-            .buttonStyle(.borderedProminent).controlSize(.extraLarge)
-            .padding()
         }
+        .glassEffectButton()
     }
 }

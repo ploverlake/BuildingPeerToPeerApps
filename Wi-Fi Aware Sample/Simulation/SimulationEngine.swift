@@ -17,49 +17,41 @@ import OSLog
     private let mode: Mode
     private var scene: SimulationScene?
 
-    var networkState: NetworkState = .notStarted
+    var networkState: NetworkState
     var deviceConnections: [WAPairedDevice: ConnectionDetail] = [:]
+    var wifiAwareError: WiFiAwareError?
+    var showError = false
 
     private let connectionManager: ConnectionManager
     private let networkManager: NetworkManager
 
+    @ObservationIgnored private var eventHandlerTasks: [Task<Void, Error>] = []
     @ObservationIgnored private var networkTask: Task<Void, Error>?
     @ObservationIgnored private var simulationEventsTask: Task<Void, Error>?
     @ObservationIgnored private var monitorTimer: Timer?
 
-    init(mode: Mode) async {
+    init(_ mode: Mode) {
         self.mode = mode
+        self.networkState = mode == .host ? .host(.stopped) : .viewer(.stopped)
 
-        connectionManager = await ConnectionManager()
+        connectionManager = ConnectionManager()
         networkManager = NetworkManager(connectionManager: connectionManager)
 
-        await withTaskGroup { group in
-            group.addTask {
-                await self.setupEventProcessing(for: self.networkManager.localEvents)
-            }
-            group.addTask {
-                await self.setupEventProcessing(for: self.networkManager.networkEvents)
-            }
-            group.addTask {
-                await self.setupEventProcessing(for: self.connectionManager.localEvents)
-            }
-            group.addTask {
-                await self.setupEventProcessing(for: self.connectionManager.networkEvents)
-            }
-
-            group.cancelAll()
-        }
+        eventHandlerTasks.append(setupEventHandler(for: networkManager.localEvents))
+        eventHandlerTasks.append(setupEventHandler(for: networkManager.networkEvents))
+        eventHandlerTasks.append(setupEventHandler(for: connectionManager.localEvents))
+        eventHandlerTasks.append(setupEventHandler(for: connectionManager.networkEvents))
 
         startConnectionMonitor(interval: 3.0)
     }
 
-    func setupEventProcessing<T>(for stream: AsyncStream<T>) -> Task<Void, Error> {
+    func setupEventHandler<T>(for stream: AsyncStream<T>) -> Task<Void, Error> {
         return Task {
             for await event in stream {
                 if T.self == LocalEvent.self {
-                    await processLocalEvent(event as? LocalEvent)
+                    await handleLocalEvent(event as? LocalEvent)
                 } else if T.self == NetworkEvent.self {
-                    await processNetworkEvent(event as? NetworkEvent)
+                    await handleNetworkEvent(event as? NetworkEvent)
                 }
             }
         }
@@ -80,41 +72,31 @@ import OSLog
         guard let simulationEvents = scene.localEvents else { return }
         simulationEventsTask = Task {
             for await event in simulationEvents {
-                await processLocalEvent(event)
+                await handleLocalEvent(event)
             }
         }
     }
 
-    func processLocalEvent(_ event: LocalEvent?) async {
+    func handleLocalEvent(_ event: LocalEvent?) async {
         guard let event else { return }
 
         switch event {
-        case .browserRunning, .listenerRunning:
-            networkState = .running
+        case .listenerRunning, .browserRunning:
+            networkState = mode == .host ? .host(.publishing) : .viewer(.browsing)
 
-        case .browserStopped, .listenerStopped:
-            networkState = .stopped
+        case .connecting:
+            networkState = .viewer(.connecting)
 
-        case .connectionReady(let device, let connectionInfo):
-            deviceConnections[device] = connectionInfo
-            if mode == .viewer {
-                networkTask?.cancel()
-                networkTask = nil
-                scene?.enableSatellite()
+        case .browserStopped(let error), .listenerStopped(let error):
+            networkState = mode == .host ? .host(.stopped) : .viewer(.stopped)
 
-                await networkManager.send(.startStreaming, to: connectionInfo.connection)
+            if let waError = error {
+                wifiAwareError = WiFiAwareError(waError, category: mode == .host ? .listener : .browser)
+                showError = true
             }
 
-        case .connectionStopped(let device, let connection):
-            deviceConnections.removeValue(forKey: device)
-            await connectionManager.invalidate(connection)
-            if mode == .viewer {
-                networkState = .stopped
-                scene?.disableSatellite()
-            }
-
-        case .connectionPerformanceUpdate(let device, let connectionInfo):
-            deviceConnections[device] = connectionInfo
+        case .connection(let conectionEvent):
+            await handleConnectionEvent(conectionEvent)
 
         case .satelliteMovedTo(let position):
             if mode == .host, let scene {
@@ -123,7 +105,38 @@ import OSLog
         }
     }
 
-    func processNetworkEvent(_ event: NetworkEvent?) async {
+    func handleConnectionEvent(_ event: LocalEvent.ConnectionEvent) async {
+        switch event {
+        case .ready(let device, let connectionDetail):
+            deviceConnections[device] = connectionDetail
+            if mode == .viewer {
+                networkTask?.cancel()
+                networkTask = nil
+                scene?.enableSatellite()
+
+                await networkManager.send(.startStreaming, to: connectionDetail.connection)
+                networkState = .viewer(.connected)
+            }
+
+        case .performance(let device, let connectionDetail):
+            deviceConnections[device] = connectionDetail
+
+        case .stopped(let device, let connectionID, let error):
+            deviceConnections.removeValue(forKey: device)
+            await connectionManager.invalidate(connectionID)
+            if mode == .viewer {
+                networkState = .viewer(.stopped)
+                scene?.disableSatellite()
+            }
+
+            if let waError = error {
+                wifiAwareError = WiFiAwareError(waError, category: .connection)
+                showError = true
+            }
+        }
+    }
+
+    func handleNetworkEvent(_ event: NetworkEvent?) async {
         guard let event else { return }
 
         switch event {
@@ -138,13 +151,10 @@ import OSLog
     func run() -> Task<Void, Error>? {
         networkTask = Task {
             _ = try await withTaskCancellationHandler {
-                switch mode {
-                case .host: try await networkManager.listen()
-                case .viewer: try await networkManager.browse()
-                }
+                try await mode == .host ? networkManager.listen() : networkManager.browse()
             } onCancel: {
                 Task { @MainActor in
-                    networkState = .stopped
+                    networkState = mode == .host ? .host(.stopped) : .viewer(.stopped)
                 }
             }
         }
@@ -171,6 +181,11 @@ import OSLog
         simulationEventsTask?.cancel()
         simulationEventsTask = nil
 
+        for task in eventHandlerTasks {
+            task.cancel()
+        }
+        eventHandlerTasks.removeAll()
+
         networkTask?.cancel()
         networkTask = nil
 
@@ -189,13 +204,18 @@ struct ConnectionDetail: Sendable, Equatable {
 
 enum LocalEvent: Sendable {
     case browserRunning
-    case browserStopped
+    case connecting
+    case browserStopped(WAError?)
 
     case listenerRunning
-    case listenerStopped
+    case listenerStopped(WAError?)
 
-    case connectionReady(WAPairedDevice, ConnectionDetail)
-    case connectionStopped(WAPairedDevice, WiFiAwareConnection.ID)
-    case connectionPerformanceUpdate(WAPairedDevice, ConnectionDetail)
+    enum ConnectionEvent {
+        case ready(WAPairedDevice, ConnectionDetail)
+        case performance(WAPairedDevice, ConnectionDetail)
+        case stopped(WAPairedDevice, WiFiAwareConnectionID, WAError?)
+    }
+    case connection(ConnectionEvent)
+
     case satelliteMovedTo(CGPoint)
 }
